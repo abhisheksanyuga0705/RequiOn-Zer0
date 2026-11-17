@@ -1,0 +1,122 @@
+import os
+import time
+import hashlib
+from pathlib import Path
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+from rich.console import Console
+from rich.panel import Panel
+
+console = Console()
+
+#Extensions that can execute code on Windows
+HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif","hta","iso","img"}
+
+#Innocent looking files which attackers pretend to be
+DECEPTIVE_PREFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv"}
+
+def calculate_sha256(file_path):
+    """Calculate the SHA-256 hash of a file."""
+    sha256 = hashlib.sha256()
+    try:
+        with open(file_path, "rb") as f:
+            while chunk := f.read(65536):
+                sha256.update(chunk)
+        return sha256.hexdigest()
+    except (PermissionError, FileNotFoundError) as e:
+        return "LOCKED BY SYSTEM"
+    except Exception as e:
+        return f"ERROR: {str(e)}"
+
+class ThreatHunterHandler(FileSystemEventHandler):
+    """Listens for file creation and rename events in real-time"""
+
+    def on_created(self, event):
+        if event.is_directory:
+            return
+        self.analyze_file(Path(event.src_path), "CREATED")
+
+    def on_moved(self, event):
+        if event.is_directory:
+            return
+        # In watchdog, renaming or downloading via Chrome triggers on_moved to the final name
+        self.analyze_file(Path(event.dest_path), "RENAMED/DROPPED")
+
+    def analyze_file(self, file_path: Path, event_type: str):
+        #1. Grace period: Wait for 0.5 seconds for the browser to release writer locks
+        time.sleep(0.5)
+
+        if not file_path.exists():
+            return
+
+        file_name = file_path.name
+        file_suffix = file_path.suffix.lower()
+        file_size = file_path.stat().st_size
+
+        #2. Check for double extension masquerading 
+        is_masquerading = False
+        parts = file_name.lower().split('.')
+        if len(parts) > 2:
+            # Check if the last part is a high-risk extension and the second last part is a deceptive prefix
+            second_last_part = f".{parts[-2]}"
+            if second_last_part in DECEPTIVE_PREFIXES and file_suffix in HIGH_RISK_EXTENSIONS:
+                is_masquerading = True
+        
+        #3. Check for direct high-risk extension
+        is_executable = file_suffix in HIGH_RISK_EXTENSIONS
+
+        #4. Compute cryptographic signature (SHA-256 hash)
+        sha256_hash = calculate_sha256(file_path)
+
+        if is_masquerading:
+            self.alert_threat("CRITICAL","MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type)
+        elif is_executable:
+            self.alert_threat("WARNING","EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type)
+        else:
+            # Benign file (like a normal image or homework doc)
+            console.print(f"[dim green][+] Benign file:[/] {file_name} ({file_size:,} bytes)")
+
+    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str):
+        border_style = "bold red" if level == "CRITICAL" else "bold yellow"
+        title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]" if level == "CRITICAL" else f"[bold black on yellow] ALERT: {threat_type} [/]"
+
+        # Create alert text block
+        alert_body = (
+            f"[bold cyan]Action:[/]     {event_type}\n"
+            f"[bold cyan]Severity:[/]   [{border_style}]{level}[/]\n"
+            f"[bold cyan]Filename:[/]   {file_name}\n"
+            f"[bold cyan]Full Path:[/]  {path}\n"
+            f"[bold cyan]Size:[/]       {size:,} bytes\n"
+            f"[bold cyan]SHA-256:[/]    [bold green]{sha256}[/]"
+        )
+
+        panel = Panel(alert_body, title=title, border_style=border_style, expand=False)
+        console.print()
+        console.print(panel)
+
+def start_sentinel(target_path: Path):
+    """Start the real-time watchdog background listener"""
+    console.print(Panel.fit(f"[bold green]Project SentinelAI - Active File Hunter[/]\n"f"[cyan]Target Directory:[/] {target_path}\n"
+    f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
+    f"[dim]Press Ctrl+C to stop the sentinel[/]", border_style="green"))
+
+    #1. Instantiate the event handler and observer
+    event_handler = ThreatHunterHandler()
+    observer = Observer()
+
+    #2. Schedule the target directory for monitoring 
+    observer.schedule(event_handler, path=str(target_path), recursive=False)
+
+    #3. Start the background OS thread 
+    observer.start()    
+
+    #4. Keep the main thread alive to listen for CTRL+C to stop the sentinel
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        console.print("\n[bold red]Stopping the sentinel...[/]")
+        observer.stop()
+
+    #5. Wait for the background thread to shutdown cleanly
+    observer.join()
