@@ -1,6 +1,7 @@
 import os
 import time
 import hashlib
+from src.analyzers.pe_analyzer import PEAnalyzer
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -43,7 +44,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
         self.analyze_file(Path(event.dest_path), "RENAMED/DROPPED")
 
     def analyze_file(self, file_path: Path, event_type: str):
-        #1. Grace period: Wait for 0.5 seconds for the browser to release writer locks
+        # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
         time.sleep(0.5)
 
         if not file_path.exists():
@@ -53,34 +54,43 @@ class ThreatHunterHandler(FileSystemEventHandler):
         file_suffix = file_path.suffix.lower()
         file_size = file_path.stat().st_size
 
-        #2. Check for double extension masquerading 
+        # 2. Check for double extension masquerading (e.g. invoice.pdf.exe)
         is_masquerading = False
         parts = file_name.lower().split('.')
         if len(parts) > 2:
-            # Check if the last part is a high-risk extension and the second last part is a deceptive prefix
             second_last_part = f".{parts[-2]}"
             if second_last_part in DECEPTIVE_PREFIXES and file_suffix in HIGH_RISK_EXTENSIONS:
                 is_masquerading = True
         
-        #3. Check for direct high-risk extension
+        # 3. Check for direct high-risk extension
         is_executable = file_suffix in HIGH_RISK_EXTENSIONS
 
-        #4. Compute cryptographic signature (SHA-256 hash)
+        # 4. Compute cryptographic signature (SHA-256 hash)
         sha256_hash = calculate_sha256(file_path)
 
+        # 5. Tier 2: Deep PE Static Inspection
+        pe_telemetry = None
+        if is_executable or is_masquerading:
+            analyzer = PEAnalyzer(str(file_path))
+            if analyzer.is_pe():
+                pe_telemetry = analyzer.analyze()
+
+        # 6. Dispatch Alerts & Escalate Severity if Packed
         if is_masquerading:
-            self.alert_threat("CRITICAL","MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type)
+            self.alert_threat("CRITICAL", "MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry)
         elif is_executable:
-            self.alert_threat("WARNING","EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type)
+            # If the PE engine flags it as packed/encrypted, escalate from WARNING to CRITICAL!
+            severity = "CRITICAL" if (pe_telemetry and pe_telemetry.get("is_packed")) else "WARNING"
+            self.alert_threat(severity, "EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry)
         else:
             # Benign file (like a normal image or homework doc)
             console.print(f"[dim green][+] Benign file:[/] {file_name} ({file_size:,} bytes)")
 
-    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str):
+    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str, pe_data: dict = None):
         border_style = "bold red" if level == "CRITICAL" else "bold yellow"
         title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]" if level == "CRITICAL" else f"[bold black on yellow] ALERT: {threat_type} [/]"
 
-        # Create alert text block
+        # 1. Base Alert Text
         alert_body = (
             f"[bold cyan]Action:[/]     {event_type}\n"
             f"[bold cyan]Severity:[/]   [{border_style}]{level}[/]\n"
@@ -89,6 +99,24 @@ class ThreatHunterHandler(FileSystemEventHandler):
             f"[bold cyan]Size:[/]       {size:,} bytes\n"
             f"[bold cyan]SHA-256:[/]    [bold green]{sha256}[/]"
         )
+
+        # 2. Append Tier 2 PE Telemetry if available
+        if pe_data:
+            packed_str = "[bold red]YES (Entropy > 7.0)[/]" if pe_data.get("is_packed") else "[green]No[/]"
+            alert_body += (
+                f"\n\n[bold yellow]--- Tier 2: Static PE Analysis ---[/]\n"
+                f"[bold cyan]Compiled:[/]   {pe_data.get('compile_time', 'Unknown')}\n"
+                f"[bold cyan]Packed:[/]     {packed_str}\n"
+                f"[bold cyan]Sections:[/]   {len(pe_data.get('sections', []))} sections parsed"
+            )
+
+            apis = pe_data.get("suspicious_apis", [])
+            if apis:
+                alert_body += f"\n[bold red]Suspicious APIs Detected ({len(apis)}):[/]"
+                for item in apis:
+                    alert_body += f"\n  [red]•[/] [bold]{item['api']}[/] ({item['dll']})\n    [dim]└─► {item['threat']}[/]"
+            else:
+                alert_body += f"\n[bold green]Suspicious APIs:[/] None flagged in IAT"
 
         panel = Panel(alert_body, title=title, border_style=border_style, expand=False)
         console.print()

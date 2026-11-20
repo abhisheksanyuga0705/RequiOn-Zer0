@@ -47,3 +47,6 @@ logs/*.log
 models/*.bin
 models/*.onnx
 models/*.gguf
+
+# Study references and documentation
+docs/
