@@ -2,6 +2,7 @@ import os
 import time
 import hashlib
 from src.analyzers.pe_analyzer import PEAnalyzer
+from src.analyzers.ai_triage import triage_threat
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -75,18 +76,25 @@ class ThreatHunterHandler(FileSystemEventHandler):
             if analyzer.is_pe():
                 pe_telemetry = analyzer.analyze()
 
-        # 6. Dispatch Alerts & Escalate Severity if Packed
+        # 6. Tier 3: Local AI Threat Triage
+        ai_verdict = None
+        if pe_telemetry:
+            console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
+            ai_verdict = triage_threat(pe_telemetry)
+
+        # 7. Dispatch Alerts & Escalate Severity if Packed
         if is_masquerading:
-            self.alert_threat("CRITICAL", "MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry)
+            self.alert_threat("CRITICAL", "MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry, ai_verdict)
         elif is_executable:
-            # If the PE engine flags it as packed/encrypted, escalate from WARNING to CRITICAL!
-            severity = "CRITICAL" if (pe_telemetry and pe_telemetry.get("is_packed")) else "WARNING"
-            self.alert_threat(severity, "EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry)
+            # If the PE engine flags packing OR the AI flags it as MALICIOUS, escalate to CRITICAL!
+            is_malicious = ai_verdict and ai_verdict.get("verdict") == "MALICIOUS"
+            severity = "CRITICAL" if (pe_telemetry and pe_telemetry.get("is_packed")) or is_malicious else "WARNING"
+            self.alert_threat(severity, "EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry, ai_verdict)
         else:
             # Benign file (like a normal image or homework doc)
             console.print(f"[dim green][+] Benign file:[/] {file_name} ({file_size:,} bytes)")
 
-    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str, pe_data: dict = None):
+    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str, pe_data: dict = None, ai_verdict: dict = None):
         border_style = "bold red" if level == "CRITICAL" else "bold yellow"
         title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]" if level == "CRITICAL" else f"[bold black on yellow] ALERT: {threat_type} [/]"
 
@@ -95,7 +103,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
             f"[bold cyan]Action:[/]     {event_type}\n"
             f"[bold cyan]Severity:[/]   [{border_style}]{level}[/]\n"
             f"[bold cyan]Filename:[/]   {file_name}\n"
-            f"[bold cyan]Full Path:[/]  {path}\n"
+            f"[bold cyan]Full Path:[/]  {path}\n"   
             f"[bold cyan]Size:[/]       {size:,} bytes\n"
             f"[bold cyan]SHA-256:[/]    [bold green]{sha256}[/]"
         )
@@ -104,7 +112,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
         if pe_data:
             packed_str = "[bold red]YES (Entropy > 7.0)[/]" if pe_data.get("is_packed") else "[green]No[/]"
             alert_body += (
-                f"\n\n[bold yellow]--- Tier 2: Static PE Analysis ---[/]\n"
+                f"\n\n[bold yellow]--- Static PE Analysis ---[/]\n"
                 f"[bold cyan]Compiled:[/]   {pe_data.get('compile_time', 'Unknown')}\n"
                 f"[bold cyan]Packed:[/]     {packed_str}\n"
                 f"[bold cyan]Sections:[/]   {len(pe_data.get('sections', []))} sections parsed"
@@ -121,6 +129,20 @@ class ThreatHunterHandler(FileSystemEventHandler):
         panel = Panel(alert_body, title=title, border_style=border_style, expand=False)
         console.print()
         console.print(panel)
+
+        # 3. Print Tier 3 AI Assessment Panel if available
+        if ai_verdict:
+            verdict = ai_verdict.get("verdict", "UNKNOWN")
+            verdict_color = "bold red" if verdict == "MALICIOUS" else "bold yellow" if verdict == "SUSPICIOUS" else "bold green"
+            
+            ai_body = (
+                f"[bold cyan]AI Verdict:[/]     [{verdict_color}]{verdict}[/]\n"
+                f"[bold cyan]Confidence:[/]     {ai_verdict.get('confidence', 0)}%\n"
+                f"[bold cyan]Risk Level:[/]     {ai_verdict.get('risk_level', 'UNKNOWN')}\n"
+                f"[bold cyan]Analysis:[/]       [italic]{ai_verdict.get('reasoning', '')}[/]"
+            )
+            ai_panel = Panel(ai_body, title="[bold white on magenta] AI THREAT ASSESSMENT [/]", border_style="magenta", expand=False)
+            console.print(ai_panel)
 
 def start_sentinel(target_path: Path):
     """Start the real-time watchdog background listener"""
