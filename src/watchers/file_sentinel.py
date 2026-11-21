@@ -33,6 +33,10 @@ def calculate_sha256(file_path):
 class ThreatHunterHandler(FileSystemEventHandler):
     """Listens for file creation and rename events in real-time"""
 
+    def __init__(self, event_queue=None):
+        super().__init__()
+        self.event_queue = event_queue
+
     def on_created(self, event):
         if event.is_directory:
             return
@@ -94,6 +98,22 @@ class ThreatHunterHandler(FileSystemEventHandler):
             # Benign file (like a normal image or homework doc)
             console.print(f"[dim green][+] Benign file:[/] {file_name} ({file_size:,} bytes)")
 
+        # 8. Send results to the GUI Queue
+        if self.event_queue is not None:
+            max_entropy = 0.0
+            if pe_telemetry and pe_telemetry.get("sections"):
+                max_entropy = max(sec["entropy"] for sec in pe_telemetry["sections"])
+            self.event_queue.put({
+                "path": str(file_path),
+                "entropy": max_entropy,
+                "is_masquerade": is_masquerading,
+                "ai_verdict": ai_verdict.get("verdict", "CLEAN") if ai_verdict else ("MALICIOUS" if is_masquerading else "CLEAN"),
+                "ai_confidence": ai_verdict.get("confidence", 0) if ai_verdict else (95 if is_masquerading else 100),
+                "ai_reason": ai_verdict.get("reasoning", "No anomalies detected.") if ai_verdict else (
+                    "Deceptive double-extension masquerade detected." if is_masquerading else "Standard non-executable file."
+                )
+            })
+
     def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str, pe_data: dict = None, ai_verdict: dict = None):
         border_style = "bold red" if level == "CRITICAL" else "bold yellow"
         title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]" if level == "CRITICAL" else f"[bold black on yellow] ALERT: {threat_type} [/]"
@@ -144,14 +164,14 @@ class ThreatHunterHandler(FileSystemEventHandler):
             ai_panel = Panel(ai_body, title="[bold white on magenta] AI THREAT ASSESSMENT [/]", border_style="magenta", expand=False)
             console.print(ai_panel)
 
-def start_sentinel(target_path: Path):
+def start_sentinel(target_path: Path, event_queue=None):
     """Start the real-time watchdog background listener"""
     console.print(Panel.fit(f"[bold green]Project SentinelAI - Active File Hunter[/]\n"f"[cyan]Target Directory:[/] {target_path}\n"
     f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
     f"[dim]Press Ctrl+C to stop the sentinel[/]", border_style="green"))
 
     #1. Instantiate the event handler and observer
-    event_handler = ThreatHunterHandler()
+    event_handler = ThreatHunterHandler(event_queue=event_queue)
     observer = Observer()
 
     #2. Schedule the target directory for monitoring 
