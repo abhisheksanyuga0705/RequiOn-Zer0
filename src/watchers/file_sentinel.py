@@ -17,6 +17,9 @@ HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", "
 #Innocent looking files which attackers pretend to be
 DECEPTIVE_PREFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv"}
 
+#Temporary files which must be ignored
+IGNORED_EXTENSIONS = {".tmp", ".crdownload", ".part"}
+
 def calculate_sha256(file_path):
     """Calculate the SHA-256 hash of a file."""
     sha256 = hashlib.sha256()
@@ -36,6 +39,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
     def __init__(self, event_queue=None):
         super().__init__()
         self.event_queue = event_queue
+        self.recent_scans = dict() # To track recently scanned files and avoid duplicates
 
     def on_created(self, event):
         if event.is_directory:
@@ -51,12 +55,26 @@ class ThreatHunterHandler(FileSystemEventHandler):
     def analyze_file(self, file_path: Path, event_type: str):
         # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
         time.sleep(0.5)
-
+        
         if not file_path.exists():
             return
 
         file_name = file_path.name
         file_suffix = file_path.suffix.lower()
+        
+        # Ignore temporary or partial files   
+        if file_suffix in IGNORED_EXTENSIONS:
+            print(f"Skipping scan for {file_path} due to being a temporary file.")
+            return
+
+        current_time = time.time()
+
+        if(file_path in self.recent_scans and (current_time - self.recent_scans[file_path]) < 3):
+            print(f"Skipping scan for {file_path} due to duplicate scan within 3 seconds.")
+            return
+
+        self.recent_scans[file_path] = current_time
+
         file_size = file_path.stat().st_size
 
         # 2. Check for double extension masquerading (e.g. invoice.pdf.exe)
@@ -88,12 +106,43 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
         # 7. Dispatch Alerts & Escalate Severity if Packed
         if is_masquerading:
-            self.alert_threat("CRITICAL", "MASQUERADING DOUBLE EXTENSION", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry, ai_verdict)
+            self.alert_threat(
+                "CRITICAL",
+                "MASQUERADING DOUBLE EXTENSION",
+                file_name,
+                file_path,
+                file_size,
+                sha256_hash,
+                event_type,
+                pe_telemetry,
+                ai_verdict
+            )
         elif is_executable:
-            # If the PE engine flags packing OR the AI flags it as MALICIOUS, escalate to CRITICAL!
-            is_malicious = ai_verdict and ai_verdict.get("verdict") == "MALICIOUS"
-            severity = "CRITICAL" if (pe_telemetry and pe_telemetry.get("is_packed")) or is_malicious else "WARNING"
-            self.alert_threat(severity, "EXECUTABLE FILE DETECTED", file_name, file_path, file_size, sha256_hash, event_type, pe_telemetry, ai_verdict)
+            # If the PE engine flags packing OR the AI flags it as MALICIOUS, escalate to CRITICAL
+            is_packed = False
+            if pe_telemetry and pe_telemetry.get("is_packed"):
+                is_packed = True
+
+            is_malicious = False
+            if ai_verdict and ai_verdict.get("verdict") == "MALICIOUS":
+                is_malicious = True
+
+            if is_packed or is_malicious:
+                severity = "CRITICAL"
+            else:
+                severity = "WARNING"
+
+            self.alert_threat(
+                severity,
+                "EXECUTABLE FILE DETECTED",
+                file_name,
+                file_path,
+                file_size,
+                sha256_hash,
+                event_type,
+                pe_telemetry,
+                ai_verdict
+            )
         else:
             # Benign file (like a normal image or homework doc)
             console.print(f"[dim green][+] Benign file:[/] {file_name} ({file_size:,} bytes)")
@@ -102,35 +151,68 @@ class ThreatHunterHandler(FileSystemEventHandler):
         if self.event_queue is not None:
             max_entropy = 0.0
             if pe_telemetry and pe_telemetry.get("sections"):
-                max_entropy = max(sec["entropy"] for sec in pe_telemetry["sections"])
+                for sec in pe_telemetry["sections"]:
+                    if sec["entropy"] > max_entropy:
+                        max_entropy = sec["entropy"]
+
+            if ai_verdict:
+                final_verdict = ai_verdict.get("verdict", "CLEAN")
+                final_confidence = ai_verdict.get("confidence", 0)
+                final_reason = ai_verdict.get("reasoning", "No anomalies detected.")
+            elif is_masquerading:
+                final_verdict = "MALICIOUS"
+                final_confidence = 95
+                final_reason = "Deceptive double-extension masquerade detected."
+            else:
+                final_verdict = "CLEAN"
+                final_confidence = 100
+                final_reason = "Standard non-executable file."
+
             self.event_queue.put({
                 "path": str(file_path),
                 "entropy": max_entropy,
                 "is_masquerade": is_masquerading,
-                "ai_verdict": ai_verdict.get("verdict", "CLEAN") if ai_verdict else ("MALICIOUS" if is_masquerading else "CLEAN"),
-                "ai_confidence": ai_verdict.get("confidence", 0) if ai_verdict else (95 if is_masquerading else 100),
-                "ai_reason": ai_verdict.get("reasoning", "No anomalies detected.") if ai_verdict else (
-                    "Deceptive double-extension masquerade detected." if is_masquerading else "Standard non-executable file."
-                )
+                "ai_verdict": final_verdict,
+                "ai_confidence": final_confidence,
+                "ai_reason": final_reason
             })
 
-    def alert_threat(self, level: str, threat_type: str, file_name: str, path: Path, size: int, sha256: str, event_type: str, pe_data: dict = None, ai_verdict: dict = None):
-        border_style = "bold red" if level == "CRITICAL" else "bold yellow"
-        title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]" if level == "CRITICAL" else f"[bold black on yellow] ALERT: {threat_type} [/]"
+    def alert_threat(
+        self,
+        level: str,
+        threat_type: str,
+        file_name: str,
+        path: Path,
+        size: int,
+        sha256: str,
+        event_type: str,
+        pe_data: dict = None,
+        ai_verdict: dict = None
+    ):
+        if level == "CRITICAL":
+            border_style = "bold red"
+            title = f"[bold white on red] THREAT DETECTED: {threat_type} [/]"
+        else:
+            border_style = "bold yellow"
+            title = f"[bold black on yellow] ALERT: {threat_type} [/]"
 
         # 1. Base Alert Text
         alert_body = (
             f"[bold cyan]Action:[/]     {event_type}\n"
             f"[bold cyan]Severity:[/]   [{border_style}]{level}[/]\n"
             f"[bold cyan]Filename:[/]   {file_name}\n"
-            f"[bold cyan]Full Path:[/]  {path}\n"   
+            f"[bold cyan]Full Path:[/]  {path}\n"
             f"[bold cyan]Size:[/]       {size:,} bytes\n"
             f"[bold cyan]SHA-256:[/]    [bold green]{sha256}[/]"
         )
 
         # 2. Append Tier 2 PE Telemetry if available
         if pe_data:
-            packed_str = "[bold red]YES (Entropy > 7.0)[/]" if pe_data.get("is_packed") else "[green]No[/]"
+            if pe_data.get("is_packed"):
+                packed_str = "[bold red]YES (Entropy > 7.0)[/]"
+            else:
+                packed_str = "[green]No[/]"
+
             alert_body += (
                 f"\n\n[bold yellow]--- Static PE Analysis ---[/]\n"
                 f"[bold cyan]Compiled:[/]   {pe_data.get('compile_time', 'Unknown')}\n"
@@ -144,7 +226,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
                 for item in apis:
                     alert_body += f"\n  [red]•[/] [bold]{item['api']}[/] ({item['dll']})\n    [dim]└─► {item['threat']}[/]"
             else:
-                alert_body += f"\n[bold green]Suspicious APIs:[/] None flagged in IAT"
+                alert_body += "\n[bold green]Suspicious APIs:[/] None flagged in IAT"
 
         panel = Panel(alert_body, title=title, border_style=border_style, expand=False)
         console.print()
@@ -153,22 +235,37 @@ class ThreatHunterHandler(FileSystemEventHandler):
         # 3. Print Tier 3 AI Assessment Panel if available
         if ai_verdict:
             verdict = ai_verdict.get("verdict", "UNKNOWN")
-            verdict_color = "bold red" if verdict == "MALICIOUS" else "bold yellow" if verdict == "SUSPICIOUS" else "bold green"
-            
+
+            if verdict == "MALICIOUS":
+                verdict_color = "bold red"
+            elif verdict == "SUSPICIOUS":
+                verdict_color = "bold yellow"
+            else:
+                verdict_color = "bold green"
+
             ai_body = (
                 f"[bold cyan]AI Verdict:[/]     [{verdict_color}]{verdict}[/]\n"
                 f"[bold cyan]Confidence:[/]     {ai_verdict.get('confidence', 0)}%\n"
                 f"[bold cyan]Risk Level:[/]     {ai_verdict.get('risk_level', 'UNKNOWN')}\n"
                 f"[bold cyan]Analysis:[/]       [italic]{ai_verdict.get('reasoning', '')}[/]"
             )
-            ai_panel = Panel(ai_body, title="[bold white on magenta] AI THREAT ASSESSMENT [/]", border_style="magenta", expand=False)
+            ai_panel = Panel(
+                ai_body,
+                title="[bold white on magenta] AI THREAT ASSESSMENT [/]",
+                border_style="magenta",
+                expand=False
+            )
             console.print(ai_panel)
 
 def start_sentinel(target_path: Path, event_queue=None):
     """Start the real-time watchdog background listener"""
-    console.print(Panel.fit(f"[bold green]Project SentinelAI - Active File Hunter[/]\n"f"[cyan]Target Directory:[/] {target_path}\n"
-    f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
-    f"[dim]Press Ctrl+C to stop the sentinel[/]", border_style="green"))
+    banner_text = (
+        f"[bold green]Project SentinelAI - Active File Hunter[/]\n"
+        f"[cyan]Target Directory:[/] {target_path}\n"
+        f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
+        f"[dim]Press Ctrl+C to stop the sentinel[/]"
+    )
+    console.print(Panel.fit(banner_text, border_style="green"))
 
     #1. Instantiate the event handler and observer
     event_handler = ThreatHunterHandler(event_queue=event_queue)

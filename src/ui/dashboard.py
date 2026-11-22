@@ -88,7 +88,10 @@ class SentinelDashboard(ctk.CTk):
 
     def __init__(self, event_queue: queue.Queue = None):
         super().__init__()
-        self.event_queue = event_queue or queue.Queue()
+        if event_queue is not None:
+            self.event_queue = event_queue
+        else:
+            self.event_queue = queue.Queue()
         
         # Window Metadata & Dimensions
         self.title("Project SentinelAI — Endpoint Threat Guardian")
