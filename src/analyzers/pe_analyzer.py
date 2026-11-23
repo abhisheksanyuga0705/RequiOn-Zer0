@@ -133,6 +133,7 @@ class PEAnalyzer:
                                 "threat": SUSPICIOUS_APIS[func_name]
                             })
 
+        pe.close()
         return telemetry
 
 if __name__ == "__main__":

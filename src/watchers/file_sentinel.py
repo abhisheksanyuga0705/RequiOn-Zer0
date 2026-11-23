@@ -1,4 +1,3 @@
-import os
 import time
 import hashlib
 from src.analyzers.pe_analyzer import PEAnalyzer
@@ -21,10 +20,10 @@ BANNER = r"""
 """
 
 #Extensions that can execute code on Windows
-HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif","hta","iso","img"}
+HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif",".hta", ".iso", ".img", ".dll", ".sys", ".msi", ".lnk", ".cpl", ".ocx", ".vbe", ".jse", ".chm", ".vhd", ".reg", ".docm", ".xlsm", ".pptm", ".xlam", ".xll", ".xla", ".xltm", ".xltx", ".xlt", ".xlw", ".xlr", ".xla"}
 
 #Innocent looking files which attackers pretend to be
-DECEPTIVE_PREFIXES = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv"}
+DECEPTIVE_PREFIXES = {".txt", ".csv", ".rtf", ".zip", ".rar", ".7z", ".webp", ".mov", ".wav", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv", ".flv", ".wmv", ".m4a", ".aac", ".ogg", ".epub", ".mobi", ".azw3", ".fb2", ".djvu", ".psd", ".ai", ".indd", ".sketch", ".xd", ".fla", ".swf", ".blend", ".3ds", ".obj", ".stl", ".gltf", ".glb", ".fbx", ".dae", ".x3d", ".svg", ".eps", ".tiff", ".bmp", ".ico", ".icns", ".raw", ".arw", ".cr2", ".nef", ".orf", ".sr2", ".dng", ".heic", ".heif", ".avif", ".webm", ".m4v", ".flac", ".alac", ".wavpack", ".ape", ".tta", ".wv", ".shn", ".tak", ".dff", ".dsf", ".mpc", ".spx", ".opus"}
 
 #Temporary files which must be ignored
 IGNORED_EXTENSIONS = {".tmp", ".crdownload", ".part"}
@@ -52,14 +51,39 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
     def on_created(self, event):
         if event.is_directory:
+            self.scan_directory(Path(event.src_path), "CREATED")
             return
         self.analyze_file(Path(event.src_path), "CREATED")
 
     def on_moved(self, event):
         if event.is_directory:
+            self.scan_directory(Path(event.dest_path), "RENAMED/DROPPED")
             return
         # In watchdog, renaming or downloading via Chrome triggers on_moved to the final name
         self.analyze_file(Path(event.dest_path), "RENAMED/DROPPED")
+
+    def scan_directory(self, folder_path: Path, event_type: str):
+        time.sleep(0.5)  # Grace period for OS/browser to release write locks
+
+        flagged_files = []
+        skipped_count = 0
+
+        if folder_path.exists() and folder_path.is_dir():
+            for file_path in folder_path.rglob("*"):
+                if file_path.is_file():
+                    if file_path.suffix.lower() in HIGH_RISK_EXTENSIONS:
+                        flagged_files.append(file_path)
+
+                    elif PEAnalyzer(str(file_path)).is_pe():
+                        flagged_files.append(file_path)
+                
+                    else:
+                        skipped_count += 1
+
+        print(f"Scan complete: {len(flagged_files)} flagged | {skipped_count} harmless assets skipped")
+        
+        for files in flagged_files:
+            self.analyze_file(files, event_type)
 
     def analyze_file(self, file_path: Path, event_type: str):
         # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
@@ -91,11 +115,11 @@ class ThreatHunterHandler(FileSystemEventHandler):
         parts = file_name.lower().split('.')
         if len(parts) > 2:
             second_last_part = f".{parts[-2]}"
-            if second_last_part in DECEPTIVE_PREFIXES and file_suffix in HIGH_RISK_EXTENSIONS:
+            if second_last_part in DECEPTIVE_PREFIXES and (file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()):
                 is_masquerading = True
         
         # 3. Check for direct high-risk extension
-        is_executable = file_suffix in HIGH_RISK_EXTENSIONS
+        is_executable = file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()
 
         # 4. Compute cryptographic signature (SHA-256 hash)
         sha256_hash = calculate_sha256(file_path)
@@ -274,16 +298,17 @@ def start_sentinel(target_path: Path, event_queue=None):
         f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
         f"[dim]Press Ctrl+C to stop the sentinel[/]"
     )
-    console.print(Panel.fit(banner_text, border_style="green"))
 
-    console.print(BANNER, style="bold cyan")
+    console.print(BANNER, style="bold green", highlight=False)
+
+    console.print(Panel.fit(banner_text, border_style="green"))
 
     #1. Instantiate the event handler and observer
     event_handler = ThreatHunterHandler(event_queue=event_queue)
     observer = Observer()
 
     #2. Schedule the target directory for monitoring 
-    observer.schedule(event_handler, path=str(target_path), recursive=False)
+    observer.schedule(event_handler, path=str(target_path), recursive=True)
 
     #3. Start the background OS thread 
     observer.start()    
