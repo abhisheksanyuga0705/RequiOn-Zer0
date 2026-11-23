@@ -84,7 +84,7 @@ class ThreatCard(ctk.CTkFrame):
         ).pack(fill="x", padx=14, pady=(0, 12))
 
 class SentinelDashboard(ctk.CTk):
-    """Main Desktop EDR Window for SentinelAI."""
+    """Main Desktop EDR Window for RequiOn Zer0"""
 
     def __init__(self, event_queue: queue.Queue = None):
         super().__init__()
@@ -94,7 +94,7 @@ class SentinelDashboard(ctk.CTk):
             self.event_queue = queue.Queue()
         
         # Window Metadata & Dimensions
-        self.title("Project SentinelAI — Endpoint Threat Guardian")
+        self.title("Project RequiOn Zer0 — Endpoint Threat Guardian")
         self.geometry("950x620")
         self.minsize(800, 500)
         
@@ -124,7 +124,7 @@ class SentinelDashboard(ctk.CTk):
 
         # 1. Brand Header
         lbl_logo = ctk.CTkLabel(
-            self.sidebar, text="SENTINEL AI",
+            self.sidebar, text="REQUION ZER0",
             font=ctk.CTkFont(size=20, weight="bold"), text_color="#38BDF8"
         )
         lbl_logo.grid(row=0, column=0, padx=20, pady=(24, 2), sticky="w")

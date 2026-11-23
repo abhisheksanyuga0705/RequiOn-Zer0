@@ -11,6 +11,15 @@ from rich.panel import Panel
 
 console = Console()
 
+BANNER = r"""
+  ____                  _  ___          __________ ____   ___  
+ |  _ \ ___  __ _ _   _(_)/ _ \ _ __   |__  / ____|  _ \ / _ \ 
+ | |_) / _ \/ _` | | | | | | | | '_ \    / /|  _| | |_) | | | |
+ |  _ <  __/ (_| | |_| | | |_| | | | |  / /_| |___|  _ <| |_| |
+ |_| \_\___|\__, |\__,_|_|\___/|_| |_| /____|_____|_| \_\\___/ 
+               |_|                                             
+"""
+
 #Extensions that can execute code on Windows
 HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif","hta","iso","img"}
 
@@ -260,12 +269,14 @@ class ThreatHunterHandler(FileSystemEventHandler):
 def start_sentinel(target_path: Path, event_queue=None):
     """Start the real-time watchdog background listener"""
     banner_text = (
-        f"[bold green]Project SentinelAI - Active File Hunter[/]\n"
+        f"[bold green]RequiOn Zer0 - Active File Hunter[/]\n"
         f"[cyan]Target Directory:[/] {target_path}\n"
         f"[yellow]Monitoring:[/] Real-time drops, double_extension masquerading, executable files, SHA-256 auditing\n"
         f"[dim]Press Ctrl+C to stop the sentinel[/]"
     )
     console.print(Panel.fit(banner_text, border_style="green"))
+
+    console.print(BANNER, style="bold cyan")
 
     #1. Instantiate the event handler and observer
     event_handler = ThreatHunterHandler(event_queue=event_queue)
