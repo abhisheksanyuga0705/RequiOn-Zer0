@@ -1,5 +1,6 @@
 import math
 import pefile
+from src.analyzers.forensics import read_motw, check_signature
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -134,6 +135,17 @@ class PEAnalyzer:
                             })
 
         pe.close()
+
+        motw_info: dict = read_motw(str(self.file_path))
+        sig_info: dict = check_signature(str(self.file_path))    
+
+        telemetry["is_signed"] = sig_info["is_signed"]
+        telemetry["signature_status"] = sig_info["status"]
+        telemetry["publisher"] = sig_info["publisher"]
+        telemetry["has_motw"] = motw_info["has_motw"]
+        telemetry["zone_id"] = motw_info["zone_id"]
+        telemetry["download_url"] = motw_info["host_url"]
+
         return telemetry
 
 if __name__ == "__main__":

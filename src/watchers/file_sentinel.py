@@ -100,15 +100,17 @@ class ThreatHunterHandler(FileSystemEventHandler):
             print(f"Skipping scan for {file_path} due to being a temporary file.")
             return
 
+        stat = file_path.stat()
+        file_size = stat.st_size
+        scan_key = (str(file_path), file_size, stat.st_mtime_ns)
+        
         current_time = time.time()
 
-        if(file_path in self.recent_scans and (current_time - self.recent_scans[file_path]) < 3):
-            print(f"Skipping scan for {file_path} due to duplicate scan within 3 seconds.")
+        if scan_key in self.recent_scans and (current_time - self.recent_scans[scan_key]) < 30:
+            print(f"Skipping scan for {file_path} due to duplicate scan within 30 seconds.")
             return
-
-        self.recent_scans[file_path] = current_time
-
-        file_size = file_path.stat().st_size
+        
+        self.recent_scans[scan_key] = current_time
 
         # 2. Check for double extension masquerading (e.g. invoice.pdf.exe)
         is_masquerading = False
@@ -131,11 +133,25 @@ class ThreatHunterHandler(FileSystemEventHandler):
             if analyzer.is_pe():
                 pe_telemetry = analyzer.analyze()
 
-        # 6. Tier 3: Local AI Threat Triage
+        # 6. Tier 3: Local AI Threat Triage (Bypass LLM for verified signed binaries)
         ai_verdict = None
         if pe_telemetry:
-            console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
-            ai_verdict = triage_threat(pe_telemetry)
+            if pe_telemetry.get("is_signed") and not is_masquerading:
+                publisher = pe_telemetry.get("publisher", "Trusted Publisher")
+                console.print(f"[bold green][✓] Verified Signed Binary ({publisher}). Bypassing LLM triage.[/]")
+                ai_verdict = {
+                    "verdict": "BENIGN",
+                    "confidence": 99,
+                    "risk_level": "LOW",
+                    "reasoning": f"Verified Authenticode signature ({publisher}). Bypassed LLM triage."
+                }
+            else:
+                console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
+                ai_verdict = triage_threat(pe_telemetry)
+
+        is_signed = False
+        if pe_telemetry and pe_telemetry.get("is_signed"):
+            is_signed = True
 
         # 7. Dispatch Alerts & Escalate Severity if Packed
         if is_masquerading:
@@ -150,7 +166,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
                 pe_telemetry,
                 ai_verdict
             )
-        elif is_executable:
+        elif is_executable and not is_signed:
             # If the PE engine flags packing OR the AI flags it as MALICIOUS, escalate to CRITICAL
             is_packed = False
             if pe_telemetry and pe_telemetry.get("is_packed"):
