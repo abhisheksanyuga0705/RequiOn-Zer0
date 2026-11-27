@@ -2,6 +2,7 @@ import time
 import hashlib
 from src.analyzers.pe_analyzer import PEAnalyzer
 from src.analyzers.ai_triage import triage_threat
+from src.analyzers.script_analyzer import analyze_script
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -128,10 +129,18 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
         # 5. Tier 2: Deep PE Static Inspection
         pe_telemetry = None
+        script_telementary = None
         if is_executable or is_masquerading:
             analyzer = PEAnalyzer(str(file_path))
             if analyzer.is_pe():
                 pe_telemetry = analyzer.analyze()
+
+            if(pe_telemetry == None):
+                result = analyze_script(str(file_path))
+                                        
+                if (result.get("is_script")):
+                    script_telementary= result
+        
 
         # 6. Tier 3: Local AI Threat Triage (Bypass LLM for verified signed binaries)
         ai_verdict = None
@@ -145,9 +154,21 @@ class ThreatHunterHandler(FileSystemEventHandler):
                     "risk_level": "LOW",
                     "reasoning": f"Verified Authenticode signature ({publisher}). Bypassed LLM triage."
                 }
+            
             else:
                 console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
                 ai_verdict = triage_threat(pe_telemetry)
+        elif script_telementary:
+            if(script_telementary.get("risk_level") in ("SUSPICIOUS", "CRITICAL") or is_masquerading):
+                console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
+                ai_verdict = triage_threat(script_telementary)
+            else:
+                ai_verdict = {
+                    "verdict": "BENIGN",
+                    "confidence": 95,
+                    "risk_level": "LOW",
+                    "reasoning": f"Clean script with zero LOTL/obfuscation indicators."
+                }
 
         is_signed = False
         if pe_telemetry and pe_telemetry.get("is_signed"):
@@ -180,6 +201,11 @@ class ThreatHunterHandler(FileSystemEventHandler):
                 severity = "CRITICAL"
             else:
                 severity = "WARNING"
+
+            is_critical_script = script_telementary 
+
+            if is_critical_script is not None and is_critical_script.get("risk_level") == "CRITICAL":
+                severity = "CRITICAL"
 
             self.alert_threat(
                 severity,
