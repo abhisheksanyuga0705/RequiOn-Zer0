@@ -1,6 +1,7 @@
 import time
 import hashlib
 from src.analyzers.pe_analyzer import PEAnalyzer
+from src.analyzers.yara_scanner import YaraEngine
 from src.analyzers.ai_triage import triage_threat
 from src.analyzers.script_analyzer import analyze_script
 from pathlib import Path
@@ -49,6 +50,7 @@ class ThreatHunterHandler(FileSystemEventHandler):
         super().__init__()
         self.event_queue = event_queue
         self.recent_scans = dict() # To track recently scanned files and avoid duplicates
+        self.yara_engine = YaraEngine("rules")
 
     def on_created(self, event):
         if event.is_directory:
@@ -127,6 +129,8 @@ class ThreatHunterHandler(FileSystemEventHandler):
         # 4. Compute cryptographic signature (SHA-256 hash)
         sha256_hash = calculate_sha256(file_path)
 
+        yara_result = self.yara_engine.scan_file(str(file_path))
+
         # 5. Tier 2: Deep PE Static Inspection
         pe_telemetry = None
         script_telementary = None
@@ -144,7 +148,19 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
         # 6. Tier 3: Local AI Threat Triage (Bypass LLM for verified signed binaries)
         ai_verdict = None
-        if pe_telemetry:
+
+        if yara_result.get("matched") and yara_result.get("severity") == "CRITICAL":
+            matched_str = ", ".join(yara_result["rules"])
+            scan_ms = yara_result["scan_ms"]
+            console.print(f"[bold red][!] YARA CRITICAL HIT ({matched_str}) in {scan_ms}ms. Bypassing LLM triage.[/]")
+            ai_verdict = {
+                "verdict": "MALICIOUS",
+                "confidence": 100,
+                "risk_level": "CRITICAL",
+                "reasoning": f"Deterministic YARA-X signature match ({matched_str}) in {scan_ms}ms."
+            }
+
+        elif pe_telemetry:
             if pe_telemetry.get("is_signed") and not is_masquerading:
                 publisher = pe_telemetry.get("publisher", "Trusted Publisher")
                 console.print(f"[bold green][✓] Verified Signed Binary ({publisher}). Bypassing LLM triage.[/]")
@@ -154,10 +170,10 @@ class ThreatHunterHandler(FileSystemEventHandler):
                     "risk_level": "LOW",
                     "reasoning": f"Verified Authenticode signature ({publisher}). Bypassed LLM triage."
                 }
-            
             else:
                 console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
                 ai_verdict = triage_threat(pe_telemetry)
+
         elif script_telementary:
             if(script_telementary.get("risk_level") in ("SUSPICIOUS", "CRITICAL") or is_masquerading):
                 console.print("[dim cyan][*] Engaging Local AI Triager (Qwen 2.5)...[/]")
@@ -187,8 +203,8 @@ class ThreatHunterHandler(FileSystemEventHandler):
                 pe_telemetry,
                 ai_verdict
             )
-        elif is_executable and not is_signed:
-            # If the PE engine flags packing OR the AI flags it as MALICIOUS, escalate to CRITICAL
+        elif (is_executable and not is_signed) or yara_result.get("matched"):
+            # If the PE engine flags packing, AI flags MALICIOUS, or YARA hits CRITICAL, escalate to CRITICAL
             is_packed = False
             if pe_telemetry and pe_telemetry.get("is_packed"):
                 is_packed = True
@@ -197,19 +213,28 @@ class ThreatHunterHandler(FileSystemEventHandler):
             if ai_verdict and ai_verdict.get("verdict") == "MALICIOUS":
                 is_malicious = True
 
-            if is_packed or is_malicious:
+            is_yara_critical = False
+            if yara_result.get("matched") and yara_result.get("severity") == "CRITICAL":
+                is_yara_critical = True
+
+            if is_packed or is_malicious or is_yara_critical:
                 severity = "CRITICAL"
             else:
                 severity = "WARNING"
 
-            is_critical_script = script_telementary 
+            is_critical_script = script_telementary
 
             if is_critical_script is not None and is_critical_script.get("risk_level") == "CRITICAL":
                 severity = "CRITICAL"
 
+            if yara_result.get("matched"):
+                threat_label = "YARA SIGNATURE MATCH"
+            else:
+                threat_label = "EXECUTABLE FILE DETECTED"
+
             self.alert_threat(
                 severity,
-                "EXECUTABLE FILE DETECTED",
+                threat_label,
                 file_name,
                 file_path,
                 file_size,
