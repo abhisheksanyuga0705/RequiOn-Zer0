@@ -51,3 +51,4 @@ models/*.gguf
 # Study references and documentation
 docs/
 sandbox/
+quarantine/
