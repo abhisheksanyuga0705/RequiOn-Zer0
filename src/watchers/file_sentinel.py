@@ -4,6 +4,7 @@ from src.analyzers.pe_analyzer import PEAnalyzer
 from src.analyzers.yara_scanner import YaraEngine
 from src.analyzers.ai_triage import triage_threat
 from src.analyzers.script_analyzer import analyze_script
+from src.core.batch_scanner import scan_directory_batch
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -50,7 +51,15 @@ class ThreatHunterHandler(FileSystemEventHandler):
         super().__init__()
         self.event_queue = event_queue
         self.recent_scans = dict() # To track recently scanned files and avoid duplicates
+        self.recent_dirs = dict()
         self.yara_engine = YaraEngine("rules")
+
+    def _is_under_recent_dir(self, path: Path):
+        for parent in path.parents:
+            if(parent in self.recent_dirs and (time.time() - self.recent_dirs[parent]) < 10):
+                return True
+
+        return False
 
     def on_created(self, event):
         if event.is_directory:
@@ -66,51 +75,108 @@ class ThreatHunterHandler(FileSystemEventHandler):
         self.analyze_file(Path(event.dest_path), "RENAMED/DROPPED")
 
     def scan_directory(self, folder_path: Path, event_type: str):
+        if self._is_under_recent_dir(folder_path):
+            return 
+
+        self.recent_dirs[folder_path] = time.time()
+
         time.sleep(0.5)  # Grace period for OS/browser to release write locks
 
-        flagged_files = []
-        skipped_count = 0
-
-        if folder_path.exists() and folder_path.is_dir():
-            for file_path in folder_path.rglob("*"):
-                if file_path.is_file():
-                    if file_path.suffix.lower() in HIGH_RISK_EXTENSIONS:
-                        flagged_files.append(file_path)
-
-                    elif PEAnalyzer(str(file_path)).is_pe():
-                        flagged_files.append(file_path)
-                
-                    else:
-                        skipped_count += 1
-
-        print(f"Scan complete: {len(flagged_files)} flagged | {skipped_count} harmless assets skipped")
-        
-        for files in flagged_files:
-            self.analyze_file(files, event_type)
-
-    def analyze_file(self, file_path: Path, event_type: str):
-        # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
-        time.sleep(0.5)
-        
-        if not file_path.exists():
+        if not folder_path.exists() or not folder_path.is_dir():
             return
 
-        file_name = file_path.name
-        file_suffix = file_path.suffix.lower()
+        report = scan_directory_batch(str(folder_path))
+        ai_report = report.get("ai_report", {})
+        ai_summary = ai_report.get("summary", "No AI summary available.")
+
+        if report["critical_count"] > 0:
+            border_style = "bold red"
+            title = "[bold white on red] DIRECTORY SCAN: CRITICAL THREATS FOUND [/]"
+        else:
+            border_style = "bold green"
+            title = "[bold black on green] DIRECTORY SCAN: CLEAN [/]"
+
+        summary_body = (
+            f"[bold cyan]Action:[/]           {event_type}\n"
+            f"[bold cyan]Directory:[/]        {folder_path}\n"
+            f"[bold cyan]Total Scanned:[/]    {report['total_scanned']}\n"
+            f"[bold green]Benign / Cleared:[/] {report['benign_count']}\n"
+            f"[bold red]Critical Threats:[/] {report['critical_count']}"
+        )
+
+        if report["critical_count"] > 0:
+            summary_body += "\n\n[bold red]Flagged Critical Files:[/]"
+            for item in report["critical_files"]:
+                rules_list = item.get("yara_rules", [])
+                if rules_list:
+                    rules_str = ", ".join(rules_list)
+                else:
+                    rules_str = "Heuristic/Score"
+                summary_body += (
+                    f"\n  [red]•[/] [bold]{item['file_name']}[/] "
+                    f"(Score: {item['risk_score']}/100 | {rules_str})"
+                )
+
+        summary_body += f"\n\n[bold magenta]AI Batch Assessment:[/] [italic]{ai_summary}[/]"
+
+        console.print()
+        console.print(Panel(summary_body, title=title, border_style=border_style, expand=False))
+
+        # Push ONLY critical threats to GUI (or 1 clean summary card if folder is clean)
+        if self.event_queue is not None:
+            if report["critical_count"] > 0:
+                for item in report["critical_files"]:
+                    self.event_queue.put({
+                        "path": item["file_path"],
+                        "entropy": 0.0,
+                        "is_masquerade": False,
+                        "ai_verdict": "MALICIOUS",
+                        "ai_confidence": item["risk_score"],
+                        "ai_reason": ai_summary
+                    })
+            else:
+                self.event_queue.put({
+                    "path": str(folder_path),
+                    "entropy": 0.0,
+                    "is_masquerade": False,
+                    "ai_verdict": "CLEAN",
+                    "ai_confidence": 100,
+                    "ai_reason": f"Scanned {report['total_scanned']} files — all benign."
+                })
+
+    def analyze_file(self, folder_path: Path, event_type: str):
+        if (self._is_under_recent_dir): return
+
+        # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
+        prev_count = -1
+        for _ in range(20):  # wait up to 10s for Windows copy/extract to finish
+            time.sleep(0.5)
+            curr_count = sum(1 for p in folder_path.rglob("*") if p.is_file())
+            if curr_count == prev_count and curr_count > 0:
+                break
+            prev_count = curr_count
+
+        self.recent_dirs[folder_path] = time.time()
+        
+        if not folder_path.exists():
+            return
+
+        file_name = folder_path.name
+        file_suffix = folder_path.suffix.lower()
         
         # Ignore temporary or partial files   
         if file_suffix in IGNORED_EXTENSIONS:
-            print(f"Skipping scan for {file_path} due to being a temporary file.")
+            print(f"Skipping scan for {folder_path} due to being a temporary file.")
             return
 
-        stat = file_path.stat()
+        stat = folder_path.stat()
         file_size = stat.st_size
-        scan_key = (str(file_path), file_size, stat.st_mtime_ns)
+        scan_key = (str(folder_path), file_size, stat.st_mtime_ns)
         
         current_time = time.time()
 
         if scan_key in self.recent_scans and (current_time - self.recent_scans[scan_key]) < 30:
-            print(f"Skipping scan for {file_path} due to duplicate scan within 30 seconds.")
+            print(f"Skipping scan for {folder_path} due to duplicate scan within 30 seconds.")
             return
         
         self.recent_scans[scan_key] = current_time
@@ -120,27 +186,27 @@ class ThreatHunterHandler(FileSystemEventHandler):
         parts = file_name.lower().split('.')
         if len(parts) > 2:
             second_last_part = f".{parts[-2]}"
-            if second_last_part in DECEPTIVE_PREFIXES and (file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()):
+            if second_last_part in DECEPTIVE_PREFIXES and (file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(folder_path)).is_pe()):
                 is_masquerading = True
         
         # 3. Check for direct high-risk extension
-        is_executable = file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()
+        is_executable = file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(folder_path)).is_pe()
 
         # 4. Compute cryptographic signature (SHA-256 hash)
-        sha256_hash = calculate_sha256(file_path)
+        sha256_hash = calculate_sha256(folder_path)
 
-        yara_result = self.yara_engine.scan_file(str(file_path))
+        yara_result = self.yara_engine.scan_file(str(folder_path))
 
         # 5. Tier 2: Deep PE Static Inspection
         pe_telemetry = None
         script_telementary = None
         if is_executable or is_masquerading:
-            analyzer = PEAnalyzer(str(file_path))
+            analyzer = PEAnalyzer(str(folder_path))
             if analyzer.is_pe():
                 pe_telemetry = analyzer.analyze()
 
             if(pe_telemetry == None):
-                result = analyze_script(str(file_path))
+                result = analyze_script(str(folder_path))
                                         
                 if (result.get("is_script")):
                     script_telementary= result

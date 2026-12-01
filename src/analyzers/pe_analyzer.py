@@ -102,15 +102,17 @@ class PEAnalyzer:
                 sec_name = "Unknown"
 
             sec_entropy = calculate_entropy(section.get_data())
+            is_exec = bool(section.Characteristics & 0x20000000)  # IMAGE_SCN_MEM_EXECUTE
             
             # If any section entropy exceeds 7.0, flag as packed/encrypted
-            if sec_entropy > 7.0:
+            if is_exec and sec_entropy > 7.2:
                 telemetry["is_packed"] = True
             telemetry["sections"].append({
                 "name": sec_name,
                 "virtual_size": section.Misc_VirtualSize,
                 "raw_size": section.SizeOfRawData,
-                "entropy": sec_entropy
+                "entropy": sec_entropy,
+                "is_executable": is_exec
             })
 
         # 4. Parse Import Address Table (IAT) for Suspicious APIs
