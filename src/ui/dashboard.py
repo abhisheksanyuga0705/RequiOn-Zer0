@@ -541,7 +541,7 @@ class SentinelDashboard(ctk.CTk):
         r2.pack(fill="x", padx=10, pady=(0, 8))
         ctk.CTkLabel(r2, text="AI", font=ctk.CTkFont(size=10), text_color=TEXT_DIM).pack(side="left")
         ctk.CTkLabel(
-            r2, text=f"{MODEL_NAME} • Offline",
+            r2, text=f"{MODEL_NAME} • Local",
             font=ctk.CTkFont(size=10, weight="bold"), text_color=ACCENT_CYAN
         ).pack(side="right")
 
