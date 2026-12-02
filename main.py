@@ -28,7 +28,7 @@ def main():
     )
     watcher_thread.start()
     # 3. Launch the GUI on the Main Thread
-    app = SentinelDashboard(event_queue=event_queue)
+    app = SentinelDashboard(event_queue=event_queue, monitored_path=str(downloads_path))
     app.mainloop()
 
 if __name__ == "__main__":

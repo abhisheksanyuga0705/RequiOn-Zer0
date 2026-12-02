@@ -14,6 +14,11 @@ class QuarantineVault:
             self.manifest_path.write_text("{}", encoding="utf-8")
 
     def quarantine_file(self, file_path: str, sha256: str, reason: str) -> dict:
+        is_valid_sha = len(sha256) == 64 and all(c in "0123456789abcdef" for c in sha256.lower())
+        
+        if not is_valid_sha:
+            return {"ok": False, "error": "Invalid SHA-256 hash"}
+
         src_file = Path(file_path)
 
         if not (src_file).exists():
@@ -36,6 +41,11 @@ class QuarantineVault:
         return {"ok": True, "quarantined_path": str(dst_file)}
 
     def restore_file(self, sha256: str) -> dict:
+        is_valid_sha = len(sha256) == 64 and all(c in "0123456789abcdef" for c in sha256.lower())
+        
+        if not is_valid_sha:
+            return {"ok": False, "error": "Invalid SHA-256 hash"}
+
         manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
 
         if sha256 not in manifest:

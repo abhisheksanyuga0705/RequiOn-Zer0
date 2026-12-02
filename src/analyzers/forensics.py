@@ -43,8 +43,7 @@ def check_signature(file_path: str) -> dict:
         ["powershell", "-NoProfile", "-Command", ps_cmd],
         capture_output=True, text=True, timeout=10, env=safe_env
         )
-
-        result = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True, timeout=10)
+        
         data: dict = json.loads(result.stdout)
 
         is_signed = False

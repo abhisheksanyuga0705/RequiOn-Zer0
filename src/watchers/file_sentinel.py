@@ -4,7 +4,7 @@ from src.analyzers.pe_analyzer import PEAnalyzer
 from src.analyzers.yara_scanner import YaraEngine
 from src.analyzers.ai_triage import triage_threat
 from src.analyzers.script_analyzer import analyze_script
-from src.core.batch_scanner import scan_directory_batch
+from src.core.batch_scanner import scan_directory_batch, check_masquerading
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
@@ -24,9 +24,6 @@ BANNER = r"""
 
 #Extensions that can execute code on Windows
 HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif",".hta", ".iso", ".img", ".dll", ".sys", ".msi", ".lnk", ".cpl", ".ocx", ".vbe", ".jse", ".chm", ".vhd", ".reg", ".docm", ".xlsm", ".pptm", ".xlam", ".xll", ".xla", ".xltm", ".xltx", ".xlt", ".xlw", ".xlr", ".xla"}
-
-#Innocent looking files which attackers pretend to be
-DECEPTIVE_PREFIXES = {".txt", ".csv", ".rtf", ".zip", ".rar", ".7z", ".webp", ".mov", ".wav", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv", ".flv", ".wmv", ".m4a", ".aac", ".ogg", ".epub", ".mobi", ".azw3", ".fb2", ".djvu", ".psd", ".ai", ".indd", ".sketch", ".xd", ".fla", ".swf", ".blend", ".3ds", ".obj", ".stl", ".gltf", ".glb", ".fbx", ".dae", ".x3d", ".svg", ".eps", ".tiff", ".bmp", ".ico", ".icns", ".raw", ".arw", ".cr2", ".nef", ".orf", ".sr2", ".dng", ".heic", ".heif", ".avif", ".webm", ".m4v", ".flac", ".alac", ".wavpack", ".ape", ".tta", ".wv", ".shn", ".tak", ".dff", ".dsf", ".mpc", ".spx", ".opus"}
 
 #Temporary files which must be ignored
 IGNORED_EXTENSIONS = {".tmp", ".crdownload", ".part"}
@@ -80,14 +77,25 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
         self.recent_dirs[folder_path] = time.time()
 
-        time.sleep(0.5)  # Grace period for OS/browser to release write locks
+        prev_count = -1
+
+        for _ in range(20):  # wait up to 10s for Windows copy/extract to finish
+            time.sleep(0.5)
+            curr_count = sum(1 for p in folder_path.rglob("*") if p.is_file())
+            if curr_count == prev_count and curr_count > 0:
+                break
+            prev_count = curr_count  
 
         if not folder_path.exists() or not folder_path.is_dir():
             return
 
-        report = scan_directory_batch(str(folder_path))
+        self.recent_dirs[folder_path] = time.time()
+
+        report = scan_directory_batch(str(folder_path), yara_engine=self.yara_engine)
         ai_report = report.get("ai_report", {})
         ai_summary = ai_report.get("summary", "No AI summary available.")
+        confirmed = set(ai_report.get("confirmed_threats", []))
+        overall = str(ai_report.get("overall_verdict", "")).upper()
 
         if report["critical_count"] > 0:
             border_style = "bold red"
@@ -126,13 +134,23 @@ class ThreatHunterHandler(FileSystemEventHandler):
         if self.event_queue is not None:
             if report["critical_count"] > 0:
                 for item in report["critical_files"]:
+                    rules = item.get("yara_rules", [])
+                    fname = item["file_name"]
+                    if rules or fname in confirmed or overall == "MALICIOUS":
+                        card_verdict = "MALICIOUS"
+                    elif overall == "BENIGN":
+                        card_verdict = "SUSPICIOUS"
+                    else:
+                        card_verdict = "MALICIOUS"
+
                     self.event_queue.put({
                         "path": item["file_path"],
                         "entropy": 0.0,
                         "is_masquerade": False,
-                        "ai_verdict": "MALICIOUS",
+                        "ai_verdict": card_verdict,
                         "ai_confidence": item["risk_score"],
-                        "ai_reason": ai_summary
+                        "ai_reason": ai_summary,
+                        "yara_rules": rules
                     })
             else:
                 self.event_queue.put({
@@ -141,72 +159,66 @@ class ThreatHunterHandler(FileSystemEventHandler):
                     "is_masquerade": False,
                     "ai_verdict": "CLEAN",
                     "ai_confidence": 100,
-                    "ai_reason": f"Scanned {report['total_scanned']} files — all benign."
+                    "ai_reason": f"All {report['total_scanned']} files verified benign — 0 threats detected.",
+                    "files_count": report["total_scanned"],
+                    "is_dir": True
                 })
 
-    def analyze_file(self, folder_path: Path, event_type: str):
-        if (self._is_under_recent_dir): return
+    def analyze_file(self, file_path: Path, event_type: str):
+        if (self._is_under_recent_dir(file_path)): return
 
         # 1. Grace period: Wait 0.5s for the OS/browser to release write locks
-        prev_count = -1
-        for _ in range(20):  # wait up to 10s for Windows copy/extract to finish
-            time.sleep(0.5)
-            curr_count = sum(1 for p in folder_path.rglob("*") if p.is_file())
-            if curr_count == prev_count and curr_count > 0:
-                break
-            prev_count = curr_count
-
-        self.recent_dirs[folder_path] = time.time()
+        time.sleep(0.5)
         
-        if not folder_path.exists():
+        if not file_path.exists():
             return
 
-        file_name = folder_path.name
-        file_suffix = folder_path.suffix.lower()
+        file_name = file_path.name
+        file_suffix = file_path.suffix.lower()
         
         # Ignore temporary or partial files   
         if file_suffix in IGNORED_EXTENSIONS:
-            print(f"Skipping scan for {folder_path} due to being a temporary file.")
+            print(f"Skipping scan for {file_path} due to being a temporary file.")
             return
 
-        stat = folder_path.stat()
+        stat = file_path.stat()
         file_size = stat.st_size
-        scan_key = (str(folder_path), file_size, stat.st_mtime_ns)
+        scan_key = (str(file_path), file_size, stat.st_mtime_ns)
         
         current_time = time.time()
 
         if scan_key in self.recent_scans and (current_time - self.recent_scans[scan_key]) < 30:
-            print(f"Skipping scan for {folder_path} due to duplicate scan within 30 seconds.")
+            print(f"Skipping scan for {file_path} due to duplicate scan within 30 seconds.")
             return
         
         self.recent_scans[scan_key] = current_time
 
         # 2. Check for double extension masquerading (e.g. invoice.pdf.exe)
-        is_masquerading = False
-        parts = file_name.lower().split('.')
-        if len(parts) > 2:
-            second_last_part = f".{parts[-2]}"
-            if second_last_part in DECEPTIVE_PREFIXES and (file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(folder_path)).is_pe()):
-                is_masquerading = True
+        is_masquerading = check_masquerading(file_path)
         
         # 3. Check for direct high-risk extension
-        is_executable = file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(folder_path)).is_pe()
+        is_executable = file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()
 
-        # 4. Compute cryptographic signature (SHA-256 hash)
-        sha256_hash = calculate_sha256(folder_path)
 
-        yara_result = self.yara_engine.scan_file(str(folder_path))
+        # 4. Check if the file goes against setup YARA rules
+        yara_result = self.yara_engine.scan_file(str(file_path))
+
+        if is_executable or is_masquerading or yara_result.get("matched"):
+            # 4. Compute cryptographic signature (SHA-256 hash)
+            sha256_hash = calculate_sha256(file_path)
+        else:
+            sha256_hash = "N/A (Benign)"
 
         # 5. Tier 2: Deep PE Static Inspection
         pe_telemetry = None
         script_telementary = None
         if is_executable or is_masquerading:
-            analyzer = PEAnalyzer(str(folder_path))
+            analyzer = PEAnalyzer(str(file_path))
             if analyzer.is_pe():
                 pe_telemetry = analyzer.analyze()
 
             if(pe_telemetry == None):
-                result = analyze_script(str(folder_path))
+                result = analyze_script(str(file_path))
                                         
                 if (result.get("is_script")):
                     script_telementary= result
@@ -336,11 +348,14 @@ class ThreatHunterHandler(FileSystemEventHandler):
 
             self.event_queue.put({
                 "path": str(file_path),
+                "sha256": sha256_hash,
                 "entropy": max_entropy,
                 "is_masquerade": is_masquerading,
                 "ai_verdict": final_verdict,
                 "ai_confidence": final_confidence,
-                "ai_reason": final_reason
+                "ai_reason": final_reason,
+                "yara_rules": yara_result.get("rules", []),
+                "yara_ms": yara_result.get("scan_ms", None)
             })
 
     def alert_threat(

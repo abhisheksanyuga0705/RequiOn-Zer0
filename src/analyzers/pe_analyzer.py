@@ -71,6 +71,9 @@ class PEAnalyzer:
         if not self.is_pe():
             return None
 
+        if self.file_path.stat().st_size > 100_000_000:
+            return None
+        
         try:
             pe = pefile.PE(str(self.file_path))
         except Exception:
@@ -139,7 +142,16 @@ class PEAnalyzer:
         pe.close()
 
         motw_info: dict = read_motw(str(self.file_path))
-        sig_info: dict = check_signature(str(self.file_path))    
+        
+        needs_sig_check = (
+            telemetry["is_packed"]
+            or len(telemetry["suspicious_apis"]) >= 2
+        )
+        
+        if needs_sig_check:
+            sig_info: dict = check_signature(str(self.file_path))
+        else:
+            sig_info = {"is_signed": False, "status": "Skipped (Clean)", "publisher": "N/A"}
 
         telemetry["is_signed"] = sig_info["is_signed"]
         telemetry["signature_status"] = sig_info["status"]

@@ -52,9 +52,3 @@ class YaraEngine:
             except:
                 return {"matched": False, "severity": "CLEAN", "rules": [], "scan_ms": 0.0}
 
-if __name__ == "__main__":
-    engine = YaraEngine("rules")
-
-    print(engine.scan_file("sandbox/mocks.bin"))
-
-    print(engine.scan_file("sandbox/mock_upx.bin"))

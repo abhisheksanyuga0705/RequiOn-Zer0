@@ -16,7 +16,7 @@ def calculate_risk_score(yara_res: dict, pe_data: dict | None, script_data: dict
         if(pe_data.get("is_packed")):
             risk_score += 20
 
-        api_count = len(pe_data.get("suspicious_apis"))
+        api_count = len(pe_data.get("suspicious_apis", []))
                     
         if(api_count >=  3):
             risk_score += 40
@@ -51,7 +51,7 @@ def calculate_risk_score(yara_res: dict, pe_data: dict | None, script_data: dict
 
 def check_masquerading(file_path: Path) -> bool:
     #Extensions that can execute code on Windows
-    HIGH_RISK_EXTENSIONS = {".exe", ".bat", ".cmd", ".vbs", ".js", ".wsf", ".ps1", ".scr", ".jar", ".pif",".hta", ".iso", ".img", ".dll", ".sys", ".msi", ".lnk", ".cpl", ".ocx", ".vbe", ".jse", ".chm", ".vhd", ".reg", ".docm", ".xlsm", ".pptm", ".xlam", ".xll", ".xla", ".xltm", ".xltx", ".xlt", ".xlw", ".xlr", ".xla"}
+    MASQUERADE_TARGETS = {".exe", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".hta", ".lnk", ".pif", ".msi", ".wsf", ".com"}
 
     #Innocent looking files which attackers pretend to be
     DECEPTIVE_PREFIXES = {".txt", ".csv", ".rtf", ".zip", ".rar", ".7z", ".webp", ".mov", ".wav", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".avi", ".mkv", ".flv", ".wmv", ".m4a", ".aac", ".ogg", ".epub", ".mobi", ".azw3", ".fb2", ".djvu", ".psd", ".ai", ".indd", ".sketch", ".xd", ".fla", ".swf", ".blend", ".3ds", ".obj", ".stl", ".gltf", ".glb", ".fbx", ".dae", ".x3d", ".svg", ".eps", ".tiff", ".bmp", ".ico", ".icns", ".raw", ".arw", ".cr2", ".nef", ".orf", ".sr2", ".dng", ".heic", ".heif", ".avif", ".webm", ".m4v", ".flac", ".alac", ".wavpack", ".ape", ".tta", ".wv", ".shn", ".tak", ".dff", ".dsf", ".mpc", ".spx", ".opus"}
@@ -66,13 +66,14 @@ def check_masquerading(file_path: Path) -> bool:
         parts = file_name.lower().split('.')
         if len(parts) > 2:
             second_last_part = f".{parts[-2]}"
-            if second_last_part in DECEPTIVE_PREFIXES and (file_suffix in HIGH_RISK_EXTENSIONS or PEAnalyzer(str(file_path)).is_pe()):
+            if second_last_part in DECEPTIVE_PREFIXES and file_suffix in MASQUERADE_TARGETS:
                 is_masquerading = True
 
     return is_masquerading
 
-def scan_directory_batch(folder_path: str) -> dict:
-    yara_engine = YaraEngine("rules")
+def scan_directory_batch(folder_path: str, yara_engine=None) -> dict:
+    if(yara_engine is None):
+        yara_engine = YaraEngine("rules")
 
     total_scanned = 0
     benign_count = 0
