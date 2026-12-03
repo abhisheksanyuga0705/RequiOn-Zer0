@@ -5,7 +5,7 @@ from typing import Dict, Any
 
 # Local Ollama daemon endpoint and default model
 OLLAMA_URL = "http://localhost:11434/api/generate"
-MODEL_NAME = os.getenv("REQUION_MODEL", "qwen2.5:7b")
+MODEL_NAME = os.getenv("REQUION_MODEL", "qwen2.5:3b")
 
 SYSTEM_PROMPT = """You are a Tier-2 SOC Analyst specializing in static Windows endpoint threat triage.
 Analyze ONLY the exact JSON telemetry provided for a single file.

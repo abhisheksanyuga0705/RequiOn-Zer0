@@ -1,6 +1,6 @@
 # RequiOn Zer0
 
-**Autonomous, 100% Offline Windows Endpoint Detection & Response (EDR) + Local AI Threat Triager**
+**100% Offline Windows Static Threat Scanner & Local AI File Triager**
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)
@@ -8,7 +8,7 @@
 ![AI](https://img.shields.io/badge/Local%20AI-Ollama%20(qwen2.5%3A3b)-38BDF8?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)
 
-RequiOn Zer0 is a lightweight, privacy-first Windows endpoint security agent built from scratch in Python. Instead of blindly sending every downloaded file to a slow cloud API or local LLM, it uses a **multi-tier static-first detection pipeline** — combining **sub-millisecond Rust-based YARA-X**, **PE executable-section entropy & IAT inspection**, **NTFS Mark-of-the-Web (MOTW) & Authenticode forensics**, **LOTL script analysis**, a **0–100 weighted risk engine**, and a **reversible SHA-256 quarantine vault** — calling a local Ollama model (`qwen2.5:3b` default) **only** for batch correlation or gray-zone triage.
+RequiOn Zer0 is a lightweight, privacy-first Windows static file threat scanner and triage agent built from scratch in Python. Instead of blindly sending every downloaded file to a slow cloud API or local LLM, it uses a **multi-tier static-first detection pipeline** — combining **sub-millisecond Rust-based YARA-X**, **PE executable-section entropy & IAT inspection**, **NTFS Mark-of-the-Web (MOTW) & Authenticode forensics**, **LOTL script analysis**, a **0–100 weighted risk engine**, and a **reversible SHA-256 quarantine vault** — calling a local Ollama model (`qwen2.5:3b` default) **only** for batch correlation or gray-zone triage.
 
 ---
 
@@ -113,7 +113,7 @@ RequiOn-Zer0/
     ├── watchers/
     │   └── file_sentinel.py        # Real-time Watchdog listener, stabilization loop & CLI panels
     └── ui/
-        └── dashboard.py            # Dark-mode CustomTkinter EDR dashboard & Quarantine Vault modal
+        └── dashboard.py            # Dark-mode CustomTkinter threat dashboard & Quarantine Vault modal
 ```
 
 ---
